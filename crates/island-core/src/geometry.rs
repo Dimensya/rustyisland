@@ -134,6 +134,16 @@ pub const DEVICE_GAP: f32 = 6.0;
 pub const LIGHT_HEAD_H: f32 = 24.0;
 pub const LIGHT_ROW_H: f32 = 40.0;
 pub const LIGHT_GAP: f32 = 6.0;
+/// A single light on a room's page: tighter, so that six fit without scrolling.
+pub const ROOM_LIGHT_H: f32 = 32.0;
+pub const ROOM_LIGHT_GAP: f32 = 4.0;
+
+/// How tall the open island is on a room's page: its lights, then its scenes, about four to a line.
+pub fn room_height(lights: usize, scenes: usize) -> f32 {
+    let scenes = if scenes == 0 { 0.0 } else { 24.0 + scenes.div_ceil(4) as f32 * 32.0 };
+    let list = lights as f32 * (ROOM_LIGHT_H + ROOM_LIGHT_GAP) + scenes;
+    (38.0 + 16.0 + LIGHT_HEAD_H + list).clamp(170.0, OPEN_SIZE.1)
+}
 
 /// How tall the open island is for a tab, in design px at 100 %. `items` is how many rows the tab lists.
 pub fn open_height(tab: crate::state::Tab, items: usize) -> f32 {
@@ -406,5 +416,13 @@ mod device_height_tests {
         assert_eq!(h(5), h(6));
         assert!(h(4) < h(5));
         assert_eq!(h(12), OPEN_SIZE.1);
+    }
+
+    #[test]
+    fn a_rooms_page_shows_six_lights_whatever_the_number_of_rooms() {
+        let six = 6.0 * (ROOM_LIGHT_H + ROOM_LIGHT_GAP) - ROOM_LIGHT_GAP;
+        assert!(room_height(6, 0) - 38.0 - 16.0 - LIGHT_HEAD_H >= six);
+        assert!(room_height(1, 0) < room_height(4, 0) && room_height(2, 0) < room_height(2, 3));
+        assert_eq!(room_height(40, 40), OPEN_SIZE.1);
     }
 }

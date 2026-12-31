@@ -2540,6 +2540,12 @@ impl IslandView {
     }
 
     fn open_height_now(&self) -> f32 {
+        if self.island.tab() == Tab::Lights
+            && self.rows_in_tab() > 0
+            && let Some(room) = self.light_room.as_ref().and_then(|id| self.lights.rooms.iter().find(|r| r.id == *id))
+        {
+            return geometry::room_height(self.lights.lights_of(room).count(), self.lights.scenes_of(&room.id).count());
+        }
         if self.island.tab() != Tab::Calendar {
             return geometry::open_height(self.island.tab(), self.rows_in_tab());
         }
@@ -6748,7 +6754,7 @@ impl IslandView {
             let list = div()
                 .flex()
                 .flex_col()
-                .gap(px(geometry::LIGHT_GAP * k))
+                .gap(px(geometry::ROOM_LIGHT_GAP * k))
                 .children(rows)
                 .when(!chips.is_empty(), |d| {
                     d.child(div().mt(px(4.0 * k)).text_size(px(11.0 * k)).text_color(rgb(p.dim)).child(self.tr("Scenes")))
@@ -6821,6 +6827,7 @@ impl IslandView {
         let k = self.layout.scale;
         let p = self.pal;
         let key = target.path();
+        let height = if matches!(target, Target::Light(_)) { geometry::ROOM_LIGHT_H } else { geometry::LIGHT_ROW_H };
         let bounds = self.light_b.borrow_mut().entry(target.clone()).or_default().clone();
         let (set_b, down_b) = (bounds.clone(), bounds);
         let switched = target.clone();
@@ -6925,7 +6932,7 @@ impl IslandView {
         div()
             .id(SharedString::from(format!("row-{key}")))
             .w_full()
-            .h(px(geometry::LIGHT_ROW_H * k))
+            .h(px(height * k))
             .flex_none()
             .px(px(8.0 * k))
             .rounded(px(12.0 * k))
