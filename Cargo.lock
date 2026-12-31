@@ -5725,6 +5725,7 @@ dependencies = [
  "island-core",
  "raw-window-handle",
  "rf-glass",
+ "serde_json",
  "windows",
  "windows-collections",
  "windows-core",

@@ -278,6 +278,10 @@ pub struct Settings {
     pub close_with_rustyfiles: bool,
     /// Fewer and shorter movements.
     pub reduce_motion: bool,
+    /// The Lights tab is only for people with a Hue bridge, so it stays hidden until it is chosen in Settings.
+    pub lights_tab: bool,
+    /// Off: the Hue bridge is never looked for nor talked to, even with the tab open.
+    pub hue: bool,
     /// RustyIsland's own warm amber typography and text palette (magic wand button in Settings).
     pub rusty_theme: bool,
     /// Main tabs hidden from the tab bar by key (`music`, `calendar`, `timer`, `notifications`, `clipboard`, `shelf`, `devices`).
@@ -321,6 +325,8 @@ impl Default for Settings {
             start_with_windows: false,
             close_with_rustyfiles: false,
             reduce_motion: false,
+            lights_tab: false,
+            hue: true,
             rusty_theme: false,
             hidden_tabs: Vec::new(),
         }
@@ -394,9 +400,9 @@ impl Settings {
     }
 
     /// All hideable main tabs in display order (`Settings` is always shown).
-    pub const ALL_MAIN_TABS: [crate::state::Tab; 7] = {
+    pub const ALL_MAIN_TABS: [crate::state::Tab; 8] = {
         use crate::state::Tab;
-        [Tab::Music, Tab::Calendar, Tab::Timer, Tab::Notifications, Tab::Clipboard, Tab::Shelf, Tab::Devices]
+        [Tab::Music, Tab::Calendar, Tab::Timer, Tab::Notifications, Tab::Clipboard, Tab::Shelf, Tab::Devices, Tab::Lights]
     };
 
     /// Stable config key for a main tab (`None` for `Tab::Settings`, which cannot be hidden).
@@ -410,12 +416,16 @@ impl Settings {
             Tab::Clipboard => Some("clipboard"),
             Tab::Shelf => Some("shelf"),
             Tab::Devices => Some("devices"),
+            Tab::Lights => Some("lights"),
             Tab::Settings => None,
         }
     }
 
     /// Whether `tab` is currently shown in the tab bar (`Tab::Settings` is always shown).
     pub fn tab_shown(&self, tab: crate::state::Tab) -> bool {
+        if tab == crate::state::Tab::Lights {
+            return self.lights_tab;
+        }
         match Self::tab_key(tab) {
             Some(key) => !self.hidden_tabs.iter().any(|h| h == key),
             None => true,
@@ -424,6 +434,12 @@ impl Settings {
 
     /// Toggles visibility of a main tab (#49). Never hides `Settings` or the last visible main tab.
     pub fn toggle_tab(&mut self, tab: crate::state::Tab) {
+        if tab == crate::state::Tab::Lights {
+            if !self.lights_tab || self.tabs().len() > 1 {
+                self.lights_tab = !self.lights_tab;
+            }
+            return;
+        }
         let Some(key) = Self::tab_key(tab) else { return };
         if let Some(i) = self.hidden_tabs.iter().position(|h| h == key) {
             self.hidden_tabs.remove(i);
@@ -597,9 +613,31 @@ mod tests {
     }
 
     #[test]
+    fn the_lights_tab_is_hidden_until_chosen() {
+        use crate::state::Tab;
+        let mut s = Settings::parse("").unwrap();
+        assert!(!s.tabs().contains(&Tab::Lights));
+        s.toggle_tab(Tab::Lights);
+        assert_eq!(Settings::parse(&s.to_toml()).unwrap().tabs().last(), Some(&Tab::Lights));
+        // the last tab left cannot be hidden
+        for t in Settings::ALL_MAIN_TABS.into_iter().filter(|&t| t != Tab::Lights) {
+            s.toggle_tab(t);
+        }
+        s.toggle_tab(Tab::Lights);
+        assert_eq!(s.tabs(), vec![Tab::Lights]);
+    }
+
+    #[test]
+    fn hue_is_on_until_turned_off_and_stays_off() {
+        assert!(Settings::parse("").unwrap().hue);
+        let off = Settings { hue: false, ..Settings::default() };
+        assert!(!Settings::parse(&off.to_toml()).unwrap().hue);
+    }
+
+    #[test]
     fn hidden_tabs_toggle_and_round_trip() {
         use crate::state::Tab;
-        let mut s = Settings::default();
+        let mut s = Settings { lights_tab: true, ..Settings::default() };
         assert_eq!(s.tabs().len(), Settings::ALL_MAIN_TABS.len());
 
         s.toggle_tab(Tab::Settings);

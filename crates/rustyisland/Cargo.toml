@@ -7,6 +7,7 @@ publish.workspace = true
 
 [dependencies]
 island-core = { path = "../island-core" }
+serde_json = "1"
 
 [target.'cfg(windows)'.dependencies]
 gpui-kit = "1.0.0"
@@ -54,6 +55,8 @@ windows = { version = "0.62", features = [
     "Storage_Streams",
     "Web_Http",
     "Web_Http_Headers",
+    "Web_Http_Filters",
+    "Security_Cryptography_Certificates",
     "Devices_Enumeration",
     "Devices_Bluetooth",
     "Devices_Bluetooth_GenericAttributeProfile",

@@ -6,6 +6,7 @@ pub mod calendar;
 pub mod clipboard;
 pub mod devices;
 pub mod cover;
+pub mod hue;
 pub mod image;
 pub mod instance;
 pub mod lockkeys;
@@ -73,6 +74,8 @@ pub enum Event {
     ToastIcon { id: u32, icon: std::sync::Arc<image::Raw> },
     Media(Vec<media::Row>),
     Devices(Vec<island_core::devices::Device>),
+    /// The Hue bridge's rooms and scenes, or why there are none.
+    Lights(island_core::lights::Lights),
     /// The right-click menu closed, with the chosen item if any.
     Menu(Option<u32>),
     /// Foreground window coverage changed on the island's monitor.
@@ -113,6 +116,7 @@ pub fn kept(ev: &Event) -> Option<Event> {
         | Event::Calendar { .. }
         | Event::ToastAccess(_)
         | Event::Devices(_)
+        | Event::Lights(_)
         | Event::Media(_) => Some(ev.clone()),
         _ => None,
     }

@@ -130,6 +130,11 @@ pub const DEVICE_ROW_H: f32 = 52.0;
 pub const DEVICE_TILE_H: f32 = 60.0;
 pub const DEVICE_GAP: f32 = 6.0;
 
+/// The Lights tab: the line above the rooms, one room, and the space between them.
+pub const LIGHT_HEAD_H: f32 = 24.0;
+pub const LIGHT_ROW_H: f32 = 40.0;
+pub const LIGHT_GAP: f32 = 6.0;
+
 /// How tall the open island is for a tab, in design px at 100 %. `items` is how many rows the tab lists.
 pub fn open_height(tab: crate::state::Tab, items: usize) -> f32 {
     use crate::state::Tab;
@@ -152,6 +157,9 @@ pub fn open_height(tab: crate::state::Tab, items: usize) -> f32 {
             let (rows, row) = if items <= DEVICES_ONE_COLUMN { (items, DEVICE_ROW_H) } else { (items.div_ceil(2), DEVICE_TILE_H) };
             (bar + 16.0 + rows as f32 * (row + DEVICE_GAP) - DEVICE_GAP).min(OPEN_SIZE.1)
         }
+        // nothing to list: the way to connect; else a line for "All off" and one row per room
+        Tab::Lights if items == 0 => 170.0,
+        Tab::Lights => (bar + 16.0 + LIGHT_HEAD_H + items.max(2) as f32 * (LIGHT_ROW_H + LIGHT_GAP)).min(OPEN_SIZE.1),
         Tab::Settings => OPEN_SIZE.1,
     }
 }

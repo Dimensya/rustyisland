@@ -28,6 +28,7 @@ use island_core::flip;
 use island_core::wash;
 use island_core::geometry::{self, Layout, RectF};
 use island_core::i18n::{Arg, Catalog};
+use island_core::lights::{self, Lights, Link};
 use island_core::look::{RustyLook, blend_over};
 use island_core::marquee::{self, Marquee};
 use island_core::media::{self, AppFilter, AutoPause};
@@ -45,6 +46,7 @@ use windows::Win32::Foundation::HWND;
 use crate::glass::{self, Poll, ShapeGlass};
 use crate::win::{
     self, Event,
+    hue::HueCmd,
     media::{Cmd, Row},
     sysinfo::SysInfo,
     unix_now,
@@ -543,6 +545,7 @@ pub fn run() {
             win::calendar::spawn(events.clone());
             win::osd::spawn();
             win::devices::spawn(events.clone());
+            let hue_cmd = win::hue::spawn(events.clone());
             let media_cmd = win::media::spawn(events.clone());
             win::CLIPBOARD_ON.store(true, Ordering::Relaxed);
             win::TOASTS_ON.store(true, Ordering::Relaxed);
@@ -566,6 +569,7 @@ pub fn run() {
                 events,
                 media_cmd,
                 toast_cmd,
+                hue_cmd,
             };
             let wins = Rc::new(RefCell::new(Vec::<AnyWindowHandle>::new()));
             reconcile(cx, &shared, theme, owner_pid, &wins);
@@ -758,6 +762,7 @@ struct Shared {
     events: win::Tx,
     media_cmd: Sender<Cmd>,
     toast_cmd: Sender<win::toasts::ToastCmd>,
+    hue_cmd: Sender<HueCmd>,
 }
 
 struct IslandView {
@@ -819,6 +824,18 @@ struct IslandView {
     /// The right-click menu is up: the panel stays as it is.
     menu_open: bool,
     devices: Vec<island_core::devices::Device>,
+    lights: Lights,
+    hue_cmd: Sender<HueCmd>,
+    /// When the bridge was last asked for its state.
+    lights_asked: f64,
+    /// Until then the bridge's reports are ignored: they may still be from before the last click.
+    lights_hold: f64,
+    /// The room whose scenes are shown.
+    light_room: Option<String>,
+    drag_light: Option<String>,
+    light_b: RefCell<HashMap<String, Rc<Cell<Bounds<Pixels>>>>>,
+    light_scroll: ScrollHandle,
+    scene_scroll: ScrollHandle,
     last_update_check: f64,
     last_topmost: f64,
     last_region: f64,
@@ -1172,6 +1189,15 @@ impl IslandView {
             is_primary,
             menu_open: false,
             devices: Vec::new(),
+            lights: Lights::default(),
+            hue_cmd: shared.hue_cmd.clone(),
+            lights_asked: f64::MIN,
+            lights_hold: 0.0,
+            light_room: None,
+            drag_light: None,
+            light_b: RefCell::new(HashMap::new()),
+            light_scroll: ScrollHandle::new(),
+            scene_scroll: ScrollHandle::new(),
             last_update_check: 0.0,
             last_topmost: 0.0,
             last_region: 0.0,
@@ -1562,6 +1588,17 @@ impl IslandView {
             changed = true;
         }
 
+        // The bridge is asked only while its tab is open.
+        if self.island.mode() == Mode::Open {
+            if self.settings.hue && self.island.tab() == Tab::Lights && now - self.lights_asked >= 2.5 {
+                self.lights_asked = now;
+                let _ = self.hue_cmd.send(HueCmd::Look);
+            }
+        } else {
+            self.light_room = None;
+            self.drag_light = None;
+        }
+
         // targets of the springs
         let t = self.island.target();
         let (open_to, peek_to) = (
@@ -1644,6 +1681,7 @@ impl IslandView {
             || near_top
             || self.drag_seek.is_some()
             || self.drag_vol.is_some()
+            || self.drag_light.is_some()
             || shelf_busy
             || self.osd_active(now)
             || self.open.value(now) > 0.005
@@ -1865,6 +1903,11 @@ impl IslandView {
                 }
                 Event::ToastAccess(ok) => self.toast_access = Some(ok),
                 Event::Devices(found) => self.devices = found,
+                Event::Lights(l) => {
+                    if l.link != Link::Ready || (now >= self.lights_hold && self.drag_light.is_none()) {
+                        self.lights = l;
+                    }
+                }
                 Event::Menu(choice) => {
                     self.menu_open = false;
                     match choice {
@@ -2482,6 +2525,8 @@ impl IslandView {
         match self.island.tab() {
             Tab::Notifications => self.feed.len(),
             Tab::Devices => self.devices.len() + usize::from(self.pc_battery().is_some()),
+            Tab::Lights if !self.settings.hue || self.lights.link != Link::Ready => 0,
+            Tab::Lights => self.lights.rooms.len(),
             Tab::Clipboard => self.clip_entries().len(),
             Tab::Shelf => self.shelf.len(),
             _ => 1,
@@ -3724,6 +3769,7 @@ impl IslandView {
                 Tab::Clipboard => ("tab-clip", IconName::Clipboard.path()),
                 Tab::Shelf => ("tab-shelf", "icons/inbox.svg".into()),
                 Tab::Devices => ("tab-devices", "icons/bluetooth.svg".into()),
+                Tab::Lights => ("tab-lights", "icons/lightbulb.svg".into()),
                 Tab::Settings => ("tab-settings", IconName::Settings.path()),
             };
             icons = icons.child(self.tab_icon(tab, id, path, on_dark_media, cx));
@@ -3972,6 +4018,7 @@ impl IslandView {
             Tab::Clipboard => self.clipboard_body(cx).into_any_element(),
             Tab::Shelf => self.shelf_body(now, cx).into_any_element(),
             Tab::Devices => self.devices_body().into_any_element(),
+            Tab::Lights => self.lights_body(cx),
             Tab::Settings => self.settings_body(cx).into_any_element(),
         }
     }
@@ -6158,6 +6205,7 @@ impl IslandView {
                 Tab::Clipboard => ("vis-clip", IconName::Clipboard.path()),
                 Tab::Shelf => ("vis-shelf", "icons/inbox.svg".into()),
                 Tab::Devices => ("vis-devices", "icons/bluetooth.svg".into()),
+                Tab::Lights => ("vis-lights", "icons/lightbulb.svg".into()),
                 Tab::Settings => continue,
             };
             tabs_row = tabs_row.child(
@@ -6605,6 +6653,271 @@ impl IslandView {
             .gap_y(px(geometry::DEVICE_GAP * k))
             .children(tiles);
         self.scrolled("device-list", &self.device_scroll, grid).into_any_element()
+    }
+
+    /// The Lights tab: how to connect the Hue bridge, then its rooms, or one room's scenes.
+    fn lights_body(&self, cx: &mut Context<Self>) -> AnyElement {
+        let k = self.layout.scale;
+        let p = self.pal;
+        let l = &self.lights;
+        if !self.settings.hue {
+            return div()
+                .flex_1()
+                .flex()
+                .flex_col()
+                .items_center()
+                .justify_center()
+                .gap(px(4.0 * k))
+                .child(Self::icon("icons/lightbulb.svg", 20.0 * k, p.dim))
+                .child(div().text_color(rgb(p.text)).child(self.tr("Hue is turned off")))
+                .child(div().text_size(px(11.0 * k)).text_color(rgb(p.dim)).child(self.tr("Nothing is sent to the bridge.")))
+                .child(
+                    div()
+                        .mt(px(4.0 * k))
+                        .flex()
+                        .flex_row()
+                        .gap(px(6.0 * k))
+                        .child(self.chip("hue-on", self.tr("Turn on"), true, cx, |t, w, cx| {
+                            t.lights_asked = f64::MIN;
+                            t.edit(w, cx, |s| s.hue = true);
+                        }))
+                        .child(self.chip("hue-forget", self.tr("Forget the bridge"), false, cx, |t, _, cx| {
+                            t.lights = Lights::default();
+                            let _ = t.hue_cmd.send(HueCmd::Forget);
+                            cx.notify();
+                        })),
+                )
+                .into_any_element();
+        }
+        if l.link != Link::Ready || l.rooms.is_empty() {
+            let (title, hint, button) = match l.link {
+                Link::Searching => (self.tr("Looking for your Hue bridge"), String::new(), None),
+                Link::NotFound => (self.tr("No Hue bridge found"), self.tr("It must be on the same network as this PC."), None),
+                Link::NeedsPairing => (self.tr("Hue bridge found"), self.tr("Click Connect, then press the round button on the bridge."), Some(self.tr("Connect"))),
+                Link::PressButton => (self.tr("Press the button on the bridge"), self.tr("You have 30 seconds."), None),
+                Link::Unreachable => (self.tr("The Hue bridge does not answer"), self.tr("Trying again. Check that it is plugged in."), None),
+                Link::Ready => (self.tr("No rooms yet"), self.tr("Create a room in the Hue app."), None),
+            };
+            return div()
+                .flex_1()
+                .flex()
+                .flex_col()
+                .items_center()
+                .justify_center()
+                .gap(px(4.0 * k))
+                .child(Self::icon("icons/lightbulb.svg", 20.0 * k, p.dim))
+                .child(div().text_color(rgb(p.text)).child(title))
+                .child(div().text_size(px(11.0 * k)).text_color(rgb(p.dim)).child(hint))
+                .child(
+                    div()
+                        .mt(px(4.0 * k))
+                        .flex()
+                        .flex_row()
+                        .gap(px(6.0 * k))
+                        .children(button.map(|b| {
+                            self.chip("hue-pair", b, true, cx, |t, _, cx| {
+                                let _ = t.hue_cmd.send(HueCmd::Pair);
+                                t.lights.link = Link::PressButton;
+                                cx.notify();
+                            })
+                            .into_any_element()
+                        }))
+                        .when(l.link != Link::PressButton, |d| {
+                            d.child(self.chip("hue-off", self.tr("Turn off Hue"), false, cx, |t, w, cx| t.edit(w, cx, |s| s.hue = false)))
+                        }),
+                )
+                .into_any_element();
+        }
+        let head = div().flex_none().h(px(geometry::LIGHT_HEAD_H * k)).flex().flex_row().items_center().justify_between();
+        if let Some(room) = self.light_room.as_ref().and_then(|id| l.rooms.iter().find(|r| r.id == *id)) {
+            let mut chips: Vec<AnyElement> = Vec::new();
+            for s in l.scenes_of(&room.id) {
+                let (room, scene) = (room.id.clone(), s.id.clone());
+                let chip = self.chip(SharedString::from(format!("scene-{}", s.id)), s.name.clone(), false, cx, move |t, _, cx| {
+                    t.lights.set(&room, true, None);
+                    t.lights_hold = t.now() + 1.5;
+                    let _ = t.hue_cmd.send(HueCmd::Scene { room: room.clone(), scene: scene.clone() });
+                    cx.notify();
+                });
+                chips.push(chip.into_any_element());
+            }
+            let list = div().flex().flex_row().flex_wrap().content_start().gap(px(6.0 * k)).children(chips);
+            return div()
+                .flex_1()
+                .min_h(px(0.0))
+                .flex()
+                .flex_col()
+                .gap(px(4.0 * k))
+                .child(head.child(self.chip_c("light-back", format!("< {}", room.name), false, cx, |t, _, cx| {
+                    t.light_room = None;
+                    cx.notify();
+                })))
+                .child(self.scrolled("scene-list", &self.scene_scroll, list))
+                .into_any_element();
+        }
+        let lit = l.rooms.iter().filter(|r| r.on && !r.zone).count();
+        let summary = match lit {
+            0 => self.tr("Everything is off"),
+            1 => self.tr("1 room lit"),
+            n => self.trf("{} rooms lit", &[Arg::Pos(&n.to_string())]),
+        };
+        let head = head
+            .child(div().text_size(px(11.0 * k)).text_color(rgb(p.dim)).child(summary))
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .gap(px(6.0 * k))
+                    .child(self.chip_c("hue-off", self.tr("Turn off Hue"), false, cx, |t, w, cx| {
+                        t.light_room = None;
+                        t.edit(w, cx, |s| s.hue = false);
+                    }))
+                    .child(self.chip_c("light-all-off", self.tr("All off"), false, cx, |t, _, cx| {
+                        t.lights.rooms.iter_mut().for_each(|r| r.on = false);
+                        t.lights_hold = t.now() + 1.5;
+                        let _ = t.hue_cmd.send(HueCmd::Switch { room: lights::EVERYTHING.into(), on: false });
+                        cx.notify();
+                    })),
+            );
+        let rows: Vec<Stateful<Div>> = l.rooms.iter().map(|r| self.light_row(r, cx)).collect();
+        let list = div().flex().flex_col().gap(px(geometry::LIGHT_GAP * k)).children(rows);
+        div()
+            .flex_1()
+            .min_h(px(0.0))
+            .flex()
+            .flex_col()
+            .gap(px(4.0 * k))
+            .child(head)
+            .child(self.scrolled("light-list", &self.light_scroll, list))
+            .into_any_element()
+    }
+
+    /// One room: its switch, its name, its brightness, and the way to its scenes.
+    fn light_row(&self, r: &lights::Room, cx: &mut Context<Self>) -> Stateful<Div> {
+        let k = self.layout.scale;
+        let p = self.pal;
+        let bounds = self.light_b.borrow_mut().entry(r.id.clone()).or_default().clone();
+        let (set_b, down_b) = (bounds.clone(), bounds);
+        let (id, was_on) = (r.id.clone(), r.on);
+        let switch = div()
+            .id(SharedString::from(format!("light-on-{}", r.id)))
+            .size(px(26.0 * k))
+            .flex_none()
+            .rounded(px(9.0 * k))
+            .cursor_pointer()
+            .bg(rgba(if r.on { p.chip_on_bg } else { p.chip_off_bg }))
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(Self::icon("icons/lightbulb.svg", 14.0 * k, if r.on { p.chip_on_text } else { p.dim }))
+            .on_click(cx.listener(move |t, _, _, cx| {
+                t.lights.set(&id, !was_on, None);
+                t.lights_hold = t.now() + 1.5;
+                let _ = t.hue_cmd.send(HueCmd::Switch { room: id.clone(), on: !was_on });
+                cx.notify();
+            }));
+        let level = if r.on { r.percent as f32 / 100.0 } else { 0.0 };
+        let (id, move_id) = (r.id.clone(), r.id.clone());
+        let slider = div()
+            .id(SharedString::from(format!("light-dim-{}", r.id)))
+            .h(px(22.0 * k))
+            .w(px(112.0 * k))
+            .flex_none()
+            .flex()
+            .items_center()
+            .cursor_pointer()
+            .relative()
+            .child(canvas(move |b, _, _| set_b.set(b), |_, _, _, _| {}).absolute().size_full())
+            .child(
+                div()
+                    .h(px(4.0 * k))
+                    .w_full()
+                    .rounded_full()
+                    .bg(rgba(p.track))
+                    .child(div().h_full().w(relative(level)).rounded_full().bg(rgba(p.prog))),
+            )
+            .on_mouse_down(MouseButton::Left, cx.listener(move |t, ev: &MouseDownEvent, _, cx| {
+                t.drag_light = Some(id.clone());
+                t.dim_light(&down_b.get(), ev.position.x);
+                cx.stop_propagation();
+                cx.notify();
+            }))
+            .on_mouse_move(cx.listener(move |t, ev: &MouseMoveEvent, _, cx| {
+                if t.drag_light.as_ref() != Some(&move_id) {
+                    return;
+                }
+                if ev.pressed_button == Some(MouseButton::Left) {
+                    let b = t.light_b.borrow().get(&move_id).map(|b| b.get()).unwrap_or_default();
+                    t.dim_light(&b, ev.position.x);
+                } else {
+                    t.drag_light = None;
+                }
+                cx.notify();
+            }))
+            .on_mouse_up(MouseButton::Left, cx.listener(|t, _, _, cx| {
+                t.drag_light = None;
+                cx.notify();
+            }))
+            .on_mouse_up_out(MouseButton::Left, cx.listener(|t, _, _, cx| {
+                if t.drag_light.take().is_some() {
+                    cx.notify();
+                }
+            }));
+        let amount = div()
+            .w(px(32.0 * k))
+            .flex_none()
+            .text_size(px(11.0 * k))
+            .text_color(rgb(p.dim))
+            .child(if r.on { format!("{}%", r.percent) } else { String::new() });
+        let room = r.id.clone();
+        let has_scenes = self.lights.scenes_of(&r.id).next().is_some();
+        div()
+            .id(SharedString::from(format!("light-{}", r.id)))
+            .w_full()
+            .h(px(geometry::LIGHT_ROW_H * k))
+            .flex_none()
+            .px(px(8.0 * k))
+            .rounded(px(12.0 * k))
+            .bg(rgba(p.card))
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(8.0 * k))
+            .child(switch)
+            .child(div().flex_1().min_w(px(0.0)).truncate().text_size(px(12.0 * k)).font_weight(FontWeight::MEDIUM).text_color(rgb(p.text)).child(r.name.clone()))
+            .child(slider)
+            .child(amount)
+            .child(
+                div()
+                    .id(SharedString::from(format!("light-scenes-{}", r.id)))
+                    .size(px(24.0 * k))
+                    .flex_none()
+                    .rounded_md()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .when(has_scenes, |d| {
+                        d.cursor_pointer()
+                            .hover(|s| s.bg(rgba(p.hover)))
+                            .child(Self::icon("icons/palette.svg", 13.0 * k, p.dim))
+                            .on_click(cx.listener(move |t, _, _, cx| {
+                                t.light_room = Some(room.clone());
+                                t.scene_scroll.set_offset(point(px(0.0), px(0.0)));
+                                cx.notify();
+                            }))
+                    }),
+            )
+    }
+
+    fn dim_light(&mut self, b: &Bounds<Pixels>, x: Pixels) {
+        let Some(room) = self.drag_light.clone() else { return };
+        let percent = (frac_in(b, x) * 100.0).round().clamp(1.0, 100.0) as u8;
+        self.lights_hold = self.now() + 1.5;
+        if self.lights.rooms.iter().any(|r| r.id == room && r.on && r.percent == percent) {
+            return;
+        }
+        self.lights.set(&room, true, Some(percent));
+        let _ = self.hue_cmd.send(HueCmd::Dim { room, percent });
     }
 
     fn calendar_body(&self, cx: &mut Context<Self>) -> impl IntoElement {

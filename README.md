@@ -14,6 +14,10 @@ It sits at the top of the screen and opens when you hover it. Five things, done 
 - **Notifications**: Windows toasts appear in the island with app icons instead of as pop-ups, and peek even while hidden in full screen, maximized, or Always hide mode.
 - **Clipboard**: a searchable history of copied text and images, with thumbnails and pins. Click an entry to copy it again.
 
+And one optional tab, hidden until you turn it on:
+
+- **Lights**: your Philips Hue rooms and zones, with on/off, brightness, scenes and All off. See [Philips Hue](#philips-hue).
+
 ## Screenshots
 
 Closed, flush with the top edge:
@@ -47,11 +51,23 @@ banners off for all). Notifications still reach the Action Center and rustyislan
 
 The Devices tab shows the battery levels Windows knows about, mostly Bluetooth mice, keyboards, headsets and controllers. Devices on a maker's own USB dongle do not report to Windows.
 
+## Philips Hue
+
+Needs a Hue bridge on the same network as the PC (bulbs used over Bluetooth only will not show).
+
+1. Settings (the gear tab) › **Tabs**: click the light bulb to show the Lights tab.
+2. Open the tab, click **Connect**, then press the round button on the bridge within 30 seconds.
+
+The island talks to the bridge directly over your local network: no account and no Hue cloud. It asks the bridge for its
+state only while the Lights tab is open. **Turn off Hue** stops all contact with the bridge, and **Forget the bridge** then
+deletes the key from this PC. The key is stored as plain text in `%APPDATA%\rustyisland\hue.json`.
+
 ## Privacy
 
 - The clipboard history (text and images) lives in memory. It is written to disk (`clipboard.json` and `clips/`) only if you turn on **Keep clipboard history**.
 - Copies that password managers mark as sensitive (Windows' "exclude from history" formats) are never recorded.
 - Nothing you copy, play or receive is sent anywhere.
+- The optional Lights tab talks only to your own Hue bridge, on your local network.
 - For a website's notification, the island looks up the site and the icon your browser saved in Windows' own notification database on this PC (read-only). Only when there is no saved icon does it fetch one from that site, or from wherever its page keeps the icon (no third-party icon service).
 
 ## Settings

@@ -15,6 +15,8 @@ pub enum Tab {
     Shelf,
     /// Battery levels of connected devices.
     Devices,
+    /// Philips Hue rooms and scenes.
+    Lights,
     /// The gear: the island's own settings. Always available.
     Settings,
 }
