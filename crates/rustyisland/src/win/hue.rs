@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant};
 
-use island_core::lights::{self, Lights, Link, Pairing, Saved};
+use island_core::lights::{self, Lights, Link, Pairing, Saved, Target};
 use windows::Foundation::Uri;
 use windows::Security::Cryptography::Certificates::ChainValidationResult;
 use windows::Storage::Streams::UnicodeEncoding;
@@ -21,15 +21,16 @@ pub enum HueCmd {
     /// The tab is being looked at: bring it up to date.
     Look,
     Pair,
-    Switch { room: String, on: bool },
-    Dim { room: String, percent: u8 },
+    Switch { target: Target, on: bool },
+    Dim { target: Target, percent: u8 },
     Scene { room: String, scene: String },
     /// Throw our key away.
     Forget,
 }
 
-/// The bridge handles about one room command per second; a dragged slider sends far more.
-const BETWEEN_COMMANDS: Duration = Duration::from_millis(300);
+/// The bridge handles about one room command per second and ten for single lights; a dragged slider sends far more.
+const BETWEEN_ROOMS: Duration = Duration::from_millis(300);
+const BETWEEN_LIGHTS: Duration = Duration::from_millis(120);
 const PAIRING_TIME: Duration = Duration::from_secs(30);
 const SCENES_EVERY: Duration = Duration::from_secs(60);
 const RETRY_EVERY: Duration = Duration::from_secs(10);
@@ -38,14 +39,14 @@ fn saved_path() -> Option<PathBuf> {
     Some(crate::app::data_dir()?.join("hue.json"))
 }
 
-/// One command's worth of work: of a run of slider moves for the same room only the last one matters.
+/// One command's worth of work: of a run of slider moves for the same room or light only the last one matters.
 fn latest(first: HueCmd, rx: &Receiver<HueCmd>, later: &mut Option<HueCmd>) -> HueCmd {
     let mut cmd = first;
     while let Ok(next) = rx.try_recv() {
         match (&cmd, &next) {
             (_, HueCmd::Look) => {}
             (HueCmd::Look, _) => cmd = next,
-            (HueCmd::Dim { room: a, .. }, HueCmd::Dim { room: b, .. }) if a == b => cmd = next,
+            (HueCmd::Dim { target: a, .. }, HueCmd::Dim { target: b, .. }) if a == b => cmd = next,
             _ => {
                 *later = Some(next);
                 break;
@@ -210,6 +211,10 @@ impl Worker {
         }
         let Some(rooms) = lights::rooms(&answer) else { return self.lost("unexpected answer") };
         self.state.rooms = rooms;
+        match self.bridge.get(&saved.ip, &format!("/{}/lights", saved.key)) {
+            Ok(a) => self.state.lights = lights::lights(&a).unwrap_or_default(),
+            Err(e) => return self.lost(&e.to_string()),
+        }
         if self.scenes_at.is_none_or(|t| t.elapsed() > SCENES_EVERY) {
             let scenes = self.bridge.get(&saved.ip, &format!("/{}/scenes", saved.key)).ok();
             if let Some(scenes) = scenes.as_deref().and_then(lights::scenes) {
@@ -265,9 +270,9 @@ impl Worker {
         self.tell();
     }
 
-    fn act(&mut self, room: &str, body: &str) {
+    fn act(&mut self, target: &Target, body: &str) {
         let Some(saved) = self.locate() else { return self.lost("not found") };
-        if let Err(e) = self.bridge.put(&saved.ip, &format!("/{}/groups/{room}/action", saved.key), body) {
+        if let Err(e) = self.bridge.put(&saved.ip, &format!("/{}/{}", saved.key, target.path()), body) {
             self.lost(&e.to_string());
         }
     }
@@ -283,21 +288,17 @@ impl Worker {
                     // clicks made while waiting for the button mean nothing any more
                     while rx.try_recv().is_ok() {}
                 }
-                HueCmd::Switch { room, on } => {
-                    if room == lights::EVERYTHING {
-                        self.state.rooms.iter_mut().for_each(|r| r.on = on);
-                    } else {
-                        self.state.set(&room, on, None);
-                    }
-                    self.act(&room, &lights::switch_body(on));
+                HueCmd::Switch { target, on } => {
+                    self.state.set(&target, on, None);
+                    self.act(&target, &lights::switch_body(on));
                 }
-                HueCmd::Dim { room, percent } => {
-                    self.state.set(&room, true, Some(percent));
-                    self.act(&room, &lights::dim_body(percent));
-                    std::thread::sleep(BETWEEN_COMMANDS);
+                HueCmd::Dim { target, percent } => {
+                    self.state.set(&target, true, Some(percent));
+                    self.act(&target, &lights::dim_body(percent));
+                    std::thread::sleep(if matches!(target, Target::Light(_)) { BETWEEN_LIGHTS } else { BETWEEN_ROOMS });
                 }
                 HueCmd::Forget => self.forget(),
-                HueCmd::Scene { room, scene } => self.act(&room, &lights::scene_body(&scene)),
+                HueCmd::Scene { room, scene } => self.act(&Target::Room(room), &lights::scene_body(&scene)),
             }
         }
     }
@@ -322,7 +323,7 @@ mod tests {
     use super::*;
 
     fn dim(room: &str, percent: u8) -> HueCmd {
-        HueCmd::Dim { room: room.into(), percent }
+        HueCmd::Dim { target: Target::Room(room.into()), percent }
     }
 
     #[test]

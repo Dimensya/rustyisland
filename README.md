@@ -16,7 +16,7 @@ It sits at the top of the screen and opens when you hover it. Five things, done 
 
 And one optional tab, hidden until you turn it on:
 
-- **Lights**: your Philips Hue rooms and zones, with on/off, brightness, scenes and All off. See [Philips Hue](#philips-hue).
+- **Lights**: your Philips Hue rooms and zones, with on/off, brightness and All off. Click a room for its single lights and its scenes. See [Philips Hue](#philips-hue).
 
 ## Screenshots
 

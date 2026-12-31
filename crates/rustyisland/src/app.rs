@@ -28,7 +28,7 @@ use island_core::flip;
 use island_core::wash;
 use island_core::geometry::{self, Layout, RectF};
 use island_core::i18n::{Arg, Catalog};
-use island_core::lights::{self, Lights, Link};
+use island_core::lights::{Lights, Link, Target};
 use island_core::look::{RustyLook, blend_over};
 use island_core::marquee::{self, Marquee};
 use island_core::media::{self, AppFilter, AutoPause};
@@ -830,10 +830,10 @@ struct IslandView {
     lights_asked: f64,
     /// Until then the bridge's reports are ignored: they may still be from before the last click.
     lights_hold: f64,
-    /// The room whose scenes are shown.
+    /// The room whose lights and scenes are shown.
     light_room: Option<String>,
-    drag_light: Option<String>,
-    light_b: RefCell<HashMap<String, Rc<Cell<Bounds<Pixels>>>>>,
+    drag_light: Option<Target>,
+    light_b: RefCell<HashMap<Target, Rc<Cell<Bounds<Pixels>>>>>,
     light_scroll: ScrollHandle,
     scene_scroll: ScrollHandle,
     last_update_check: f64,
@@ -6655,7 +6655,7 @@ impl IslandView {
         self.scrolled("device-list", &self.device_scroll, grid).into_any_element()
     }
 
-    /// The Lights tab: how to connect the Hue bridge, then its rooms, or one room's scenes.
+    /// The Lights tab: how to connect the Hue bridge, then its rooms, or one room's lights and scenes.
     fn lights_body(&self, cx: &mut Context<Self>) -> AnyElement {
         let k = self.layout.scale;
         let p = self.pal;
@@ -6734,14 +6734,26 @@ impl IslandView {
             for s in l.scenes_of(&room.id) {
                 let (room, scene) = (room.id.clone(), s.id.clone());
                 let chip = self.chip(SharedString::from(format!("scene-{}", s.id)), s.name.clone(), false, cx, move |t, _, cx| {
-                    t.lights.set(&room, true, None);
+                    t.lights.set(&Target::Room(room.clone()), true, None);
                     t.lights_hold = t.now() + 1.5;
                     let _ = t.hue_cmd.send(HueCmd::Scene { room: room.clone(), scene: scene.clone() });
                     cx.notify();
                 });
                 chips.push(chip.into_any_element());
             }
-            let list = div().flex().flex_row().flex_wrap().content_start().gap(px(6.0 * k)).children(chips);
+            let rows: Vec<Stateful<Div>> = l
+                .lights_of(room)
+                .map(|x| self.light_row(Target::Light(x.id.clone()), &x.name, x.on, x.percent, x.reachable, cx))
+                .collect();
+            let list = div()
+                .flex()
+                .flex_col()
+                .gap(px(geometry::LIGHT_GAP * k))
+                .children(rows)
+                .when(!chips.is_empty(), |d| {
+                    d.child(div().mt(px(4.0 * k)).text_size(px(11.0 * k)).text_color(rgb(p.dim)).child(self.tr("Scenes")))
+                        .child(div().flex().flex_row().flex_wrap().gap(px(6.0 * k)).children(chips))
+                });
             return div()
                 .flex_1()
                 .min_h(px(0.0))
@@ -6773,13 +6785,17 @@ impl IslandView {
                         t.edit(w, cx, |s| s.hue = false);
                     }))
                     .child(self.chip_c("light-all-off", self.tr("All off"), false, cx, |t, _, cx| {
-                        t.lights.rooms.iter_mut().for_each(|r| r.on = false);
+                        t.lights.set(&Target::Everything, false, None);
                         t.lights_hold = t.now() + 1.5;
-                        let _ = t.hue_cmd.send(HueCmd::Switch { room: lights::EVERYTHING.into(), on: false });
+                        let _ = t.hue_cmd.send(HueCmd::Switch { target: Target::Everything, on: false });
                         cx.notify();
                     })),
             );
-        let rows: Vec<Stateful<Div>> = l.rooms.iter().map(|r| self.light_row(r, cx)).collect();
+        let rows: Vec<Stateful<Div>> = l
+            .rooms
+            .iter()
+            .map(|r| self.light_row(Target::Room(r.id.clone()), &r.name, r.on, Some(r.percent), true, cx))
+            .collect();
         let list = div().flex().flex_col().gap(px(geometry::LIGHT_GAP * k)).children(rows);
         div()
             .flex_1()
@@ -6792,34 +6808,44 @@ impl IslandView {
             .into_any_element()
     }
 
-    /// One room: its switch, its name, its brightness, and the way to its scenes.
-    fn light_row(&self, r: &lights::Room, cx: &mut Context<Self>) -> Stateful<Div> {
+    /// One room or light: its switch, its name, its brightness and, for a room, the way to its lights.
+    fn light_row(
+        &self,
+        target: Target,
+        name: &str,
+        on: bool,
+        percent: Option<u8>,
+        reachable: bool,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
         let k = self.layout.scale;
         let p = self.pal;
-        let bounds = self.light_b.borrow_mut().entry(r.id.clone()).or_default().clone();
+        let key = target.path();
+        let bounds = self.light_b.borrow_mut().entry(target.clone()).or_default().clone();
         let (set_b, down_b) = (bounds.clone(), bounds);
-        let (id, was_on) = (r.id.clone(), r.on);
+        let switched = target.clone();
         let switch = div()
-            .id(SharedString::from(format!("light-on-{}", r.id)))
+            .id(SharedString::from(format!("on-{key}")))
             .size(px(26.0 * k))
             .flex_none()
             .rounded(px(9.0 * k))
-            .cursor_pointer()
-            .bg(rgba(if r.on { p.chip_on_bg } else { p.chip_off_bg }))
+            .bg(rgba(if on { p.chip_on_bg } else { p.chip_off_bg }))
             .flex()
             .items_center()
             .justify_center()
-            .child(Self::icon("icons/lightbulb.svg", 14.0 * k, if r.on { p.chip_on_text } else { p.dim }))
-            .on_click(cx.listener(move |t, _, _, cx| {
-                t.lights.set(&id, !was_on, None);
-                t.lights_hold = t.now() + 1.5;
-                let _ = t.hue_cmd.send(HueCmd::Switch { room: id.clone(), on: !was_on });
-                cx.notify();
-            }));
-        let level = if r.on { r.percent as f32 / 100.0 } else { 0.0 };
-        let (id, move_id) = (r.id.clone(), r.id.clone());
+            .child(Self::icon("icons/lightbulb.svg", 14.0 * k, if on { p.chip_on_text } else { p.dim }))
+            .when(reachable, |d| {
+                d.cursor_pointer().on_click(cx.listener(move |t, _, _, cx| {
+                    t.lights.set(&switched, !on, None);
+                    t.lights_hold = t.now() + 1.5;
+                    let _ = t.hue_cmd.send(HueCmd::Switch { target: switched.clone(), on: !on });
+                    cx.notify();
+                }))
+            });
+        let level = percent.filter(|_| on).map_or(0.0, |v| v as f32 / 100.0);
+        let (down, moved) = (target.clone(), target.clone());
         let slider = div()
-            .id(SharedString::from(format!("light-dim-{}", r.id)))
+            .id(SharedString::from(format!("dim-{key}")))
             .h(px(22.0 * k))
             .w(px(112.0 * k))
             .flex_none()
@@ -6837,17 +6863,17 @@ impl IslandView {
                     .child(div().h_full().w(relative(level)).rounded_full().bg(rgba(p.prog))),
             )
             .on_mouse_down(MouseButton::Left, cx.listener(move |t, ev: &MouseDownEvent, _, cx| {
-                t.drag_light = Some(id.clone());
+                t.drag_light = Some(down.clone());
                 t.dim_light(&down_b.get(), ev.position.x);
                 cx.stop_propagation();
                 cx.notify();
             }))
             .on_mouse_move(cx.listener(move |t, ev: &MouseMoveEvent, _, cx| {
-                if t.drag_light.as_ref() != Some(&move_id) {
+                if t.drag_light.as_ref() != Some(&moved) {
                     return;
                 }
                 if ev.pressed_button == Some(MouseButton::Left) {
-                    let b = t.light_b.borrow().get(&move_id).map(|b| b.get()).unwrap_or_default();
+                    let b = t.light_b.borrow().get(&moved).map(|b| b.get()).unwrap_or_default();
                     t.dim_light(&b, ev.position.x);
                 } else {
                     t.drag_light = None;
@@ -6868,11 +6894,36 @@ impl IslandView {
             .flex_none()
             .text_size(px(11.0 * k))
             .text_color(rgb(p.dim))
-            .child(if r.on { format!("{}%", r.percent) } else { String::new() });
-        let room = r.id.clone();
-        let has_scenes = self.lights.scenes_of(&r.id).next().is_some();
+            .child(percent.filter(|_| on).map(|v| format!("{v}%")).unwrap_or_default());
+        let label = div()
+            .id(SharedString::from(format!("name-{key}")))
+            .flex_1()
+            .min_w(px(0.0))
+            .h_full()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(4.0 * k))
+            .child(
+                div()
+                    .min_w(px(0.0))
+                    .truncate()
+                    .text_size(px(12.0 * k))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(rgb(if reachable { p.text } else { p.dim }))
+                    .child(name.to_string()),
+            )
+            .when_some(if let Target::Room(id) = target { Some(id) } else { None }, |d, id| {
+                d.cursor_pointer()
+                    .child(Self::icon("icons/chevron-right.svg", 12.0 * k, p.dim).flex_none())
+                    .on_click(cx.listener(move |t, _, _, cx| {
+                        t.light_room = Some(id.clone());
+                        t.scene_scroll.set_offset(point(px(0.0), px(0.0)));
+                        cx.notify();
+                    }))
+            });
         div()
-            .id(SharedString::from(format!("light-{}", r.id)))
+            .id(SharedString::from(format!("row-{key}")))
             .w_full()
             .h(px(geometry::LIGHT_ROW_H * k))
             .flex_none()
@@ -6884,40 +6935,27 @@ impl IslandView {
             .items_center()
             .gap(px(8.0 * k))
             .child(switch)
-            .child(div().flex_1().min_w(px(0.0)).truncate().text_size(px(12.0 * k)).font_weight(FontWeight::MEDIUM).text_color(rgb(p.text)).child(r.name.clone()))
-            .child(slider)
-            .child(amount)
-            .child(
-                div()
-                    .id(SharedString::from(format!("light-scenes-{}", r.id)))
-                    .size(px(24.0 * k))
-                    .flex_none()
-                    .rounded_md()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .when(has_scenes, |d| {
-                        d.cursor_pointer()
-                            .hover(|s| s.bg(rgba(p.hover)))
-                            .child(Self::icon("icons/palette.svg", 13.0 * k, p.dim))
-                            .on_click(cx.listener(move |t, _, _, cx| {
-                                t.light_room = Some(room.clone());
-                                t.scene_scroll.set_offset(point(px(0.0), px(0.0)));
-                                cx.notify();
-                            }))
-                    }),
-            )
+            .child(label)
+            .when(!reachable, |d| {
+                d.child(div().flex_none().text_size(px(11.0 * k)).text_color(rgb(p.dim)).child(self.tr("Unreachable")))
+            })
+            .when(reachable && percent.is_some(), |d| d.child(slider).child(amount))
     }
 
     fn dim_light(&mut self, b: &Bounds<Pixels>, x: Pixels) {
-        let Some(room) = self.drag_light.clone() else { return };
+        let Some(target) = self.drag_light.clone() else { return };
         let percent = (frac_in(b, x) * 100.0).round().clamp(1.0, 100.0) as u8;
         self.lights_hold = self.now() + 1.5;
-        if self.lights.rooms.iter().any(|r| r.id == room && r.on && r.percent == percent) {
+        let same = match &target {
+            Target::Room(id) => self.lights.rooms.iter().any(|r| r.id == *id && r.on && r.percent == percent),
+            Target::Light(id) => self.lights.lights.iter().any(|l| l.id == *id && l.on && l.percent == Some(percent)),
+            Target::Everything => false,
+        };
+        if same {
             return;
         }
-        self.lights.set(&room, true, Some(percent));
-        let _ = self.hue_cmd.send(HueCmd::Dim { room, percent });
+        self.lights.set(&target, true, Some(percent));
+        let _ = self.hue_cmd.send(HueCmd::Dim { target, percent });
     }
 
     fn calendar_body(&self, cx: &mut Context<Self>) -> impl IntoElement {
